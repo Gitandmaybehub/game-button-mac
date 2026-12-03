@@ -1,6 +1,6 @@
 # Game Button
 
-![Game Button](docs/screenshot.png)
+![The Game Button menu in the Mac menu bar](docs/screenshot.png)
 
 Mac menu bar button that pauses heavy apps while you game, then wakes them up right where they left off.
 
