@@ -84,16 +84,20 @@ struct Proc { let pid: pid_t; let ppid: pid_t; let uid: uid_t; let stopped: Bool
 struct PausedProc: Codable { let pid: Int32; let start: UInt64 }
 struct PausedApp: Codable { let name: String; let mb: Int; let procs: [PausedProc] }
 
+func processInfo(_ pid: pid_t) -> Proc? {
+    var b = proc_bsdinfo()
+    let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+    guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &b, size) == size else { return nil }
+    return Proc(pid: pid, ppid: pid_t(b.pbi_ppid), uid: b.pbi_uid, stopped: b.pbi_status == UInt32(SSTOP),
+                      start: b.pbi_start_tvsec &* 1_000_000 &+ b.pbi_start_tvusec)
+}
+
 func processTable() -> [pid_t: Proc] {
     var pids = [pid_t](repeating: 0, count: Int(proc_listallpids(nil, 0)) + 200)
     let n = Int(proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.size)))
     var table: [pid_t: Proc] = [:]
     for pid in pids.prefix(max(n, 0)) where pid > 0 {
-        var b = proc_bsdinfo()
-        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
-        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &b, size) == size else { continue }
-        table[pid] = Proc(pid: pid, ppid: pid_t(b.pbi_ppid), uid: b.pbi_uid, stopped: b.pbi_status == UInt32(SSTOP),
-                          start: b.pbi_start_tvsec &* 1_000_000 &+ b.pbi_start_tvusec)
+        table[pid] = processInfo(pid)
     }
     return table
 }
@@ -169,9 +173,16 @@ func heavyApps(_ s: Settings) -> [PausedApp] {
     return out.sorted { $0.mb > $1.mb }
 }
 
+// The scan can take long enough for a PID to be reused or independently stopped.
+func pauseIfCurrent(_ target: PausedProc) -> Bool {
+    guard let current = processInfo(target.pid), current.start == target.start,
+          current.uid == getuid(), !current.stopped else { return false }
+    return kill(target.pid, SIGSTOP) == 0
+}
+
 func pauseHeavyApps() -> [PausedApp] {
     heavyApps(loadSettings()).compactMap { app in
-        let stopped = app.procs.filter { kill($0.pid, SIGSTOP) == 0 }
+        let stopped = app.procs.filter(pauseIfCurrent)
         return stopped.isEmpty ? nil : PausedApp(name: app.name, mb: app.mb, procs: stopped)
     }
 }
