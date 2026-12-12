@@ -138,6 +138,17 @@ func isGame(_ app: NSRunningApplication) -> Bool {
     return category.lowercased().contains("games") || url.path.lowercased().contains("/steamapps/")
 }
 
+// A kept helper and its descendants must not be included with their parent app.
+func pauseTree(root: pid_t, kids: [pid_t: [pid_t]], keep: (pid_t) -> Bool) -> [pid_t] {
+    var stack = [root], result: [pid_t] = []
+    while let pid = stack.popLast() {
+        guard !keep(pid) else { continue }
+        result.append(pid)
+        stack += kids[pid] ?? []
+    }
+    return result
+}
+
 // What Game Mode would pause right now, biggest first. Nothing is paused here.
 func heavyApps(_ s: Settings) -> [PausedApp] {
     let me = getuid(), own = getpid()
@@ -159,9 +170,13 @@ func heavyApps(_ s: Settings) -> [PausedApp] {
         let thirdPartyApp = app.map { $0.activationPolicy != .prohibited && !isGame($0) } == true
             && !path.hasPrefix("/System/") && !path.hasPrefix("/usr/") && !path.hasPrefix("/Library/Apple/")
         guard listed != nil || thirdPartyApp else { continue }
-        var procs: [PausedProc] = [], mb = 0.0, stack = [p.pid]
-        while let pid = stack.popLast() {   // the app first, so it cannot start new helpers, then its helpers
-            stack += kids[pid] ?? []
+        let candidates = pauseTree(root: p.pid, kids: kids) { pid in
+            guard pid != p.pid else { return false } // root was checked above
+            let child = apps[pid]
+            return pid == own || find(s.keep, [child?.localizedName ?? "", child?.bundleIdentifier ?? "", pathOf(pid), labels[pid] ?? ""]) != nil
+        }
+        var procs: [PausedProc] = [], mb = 0.0
+        for pid in candidates {
             guard let q = table[pid], q.uid == me, q.pid != own, !q.stopped else { continue }
             procs.append(PausedProc(pid: pid, start: q.start))
             mb += footprintMB(pid)
