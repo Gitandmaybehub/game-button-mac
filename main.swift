@@ -210,9 +210,35 @@ func pauseHeavyApps() -> [PausedApp] {
     }
 }
 
-func resume(_ apps: [PausedApp]) {
-    let table = processTable()   // only the same processes: a number the system gave to a new process is left alone
-    for app in apps.reversed() { for p in app.procs.reversed() where table[p.pid]?.start == p.start { kill(p.pid, SIGCONT) } }
+enum ResumeStatus { case resumed, gone, retry }
+
+func resumeIfCurrent(_ p: PausedProc) -> ResumeStatus {
+    guard p.pid > 1 else { return .gone }
+    guard let current = processInfo(p.pid) else {
+        return kill(p.pid, 0) != 0 && errno == ESRCH ? .gone : .retry
+    }
+    guard current.start == p.start else { return .gone }
+    if kill(p.pid, SIGCONT) == 0 { return .resumed }
+    return errno == ESRCH ? .gone : .retry
+}
+
+func resume(_ apps: [PausedApp], attempt: (PausedProc) -> ResumeStatus = resumeIfCurrent)
+    -> (pending: [PausedApp], resumed: [String]) {
+    var pending: [PausedApp] = [], resumed: [String] = []
+    for app in apps.reversed() {
+        var retry: [PausedProc] = [], woke = false
+        for p in app.procs.reversed() {
+            switch attempt(p) {
+            case .resumed: woke = true
+            case .gone: continue
+            case .retry: retry.append(p)
+            }
+        }
+        if !retry.isEmpty {
+            pending.append(PausedApp(name: app.name, mb: app.mb, procs: retry.reversed()))
+        } else if woke { resumed.append(app.name) }
+    }
+    return (pending.reversed(), resumed)
 }
 
 func saveState(_ apps: [PausedApp]) {
@@ -287,20 +313,25 @@ class Delegate: NSObject, NSApplicationDelegate {
             if paused.isEmpty { hud("Nothing to pause", "No heavy apps are open") }
             else { hud("Game Mode ON", "Paused \(paused.count) apps · \(size(paused.reduce(0) { $0 + $1.mb }))") }
         } else {
-            let n = paused.count
-            turnOff()
-            hud("Game Mode OFF", "\(n) apps running again")
+            let n = resumePaused()
+            if paused.isEmpty { hud("Game Mode OFF", "\(n) apps running again") }
         }
         refreshIcon()
     }
 
     @objc func turnOff() {
         guard !paused.isEmpty else { return }
-        resume(paused)
-        log("OFF: resumed " + paused.map(\.name).joined(separator: ", "))
-        paused = []
-        saveState([])
+        _ = resumePaused()
         refreshIcon()
+    }
+
+    func resumePaused() -> Int {
+        let result = resume(paused)
+        paused = result.pending
+        saveState(paused)
+        log("Resumed: " + result.resumed.joined(separator: ", "))
+        if !paused.isEmpty { log("Retry needed: " + paused.map(\.name).joined(separator: ", ")) }
+        return result.resumed.count
     }
 
     func refreshIcon() {

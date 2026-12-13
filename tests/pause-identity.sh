@@ -20,8 +20,20 @@ func checkPause() -> Bool {
     let target = PausedProc(pid: pid, start: current.start)
     guard pauseIfCurrent(target) else { return false }
     for _ in 0..<100 where processInfo(pid)?.stopped != true { usleep(1000) }
-    return processInfo(pid)?.stopped == true && !pauseIfCurrent(target)
+    guard processInfo(pid)?.stopped == true, !pauseIfCurrent(target),
+          resumeIfCurrent(PausedProc(pid: pid, start: current.start &+ 1)) == .gone,
+          processInfo(pid)?.stopped == true, resumeIfCurrent(target) == .resumed else { return false }
+    for _ in 0..<100 where processInfo(pid)?.stopped == true { usleep(1000) }
+    return processInfo(pid)?.stopped == false
 }
+let sample = (10...13).map { PausedProc(pid: Int32($0), start: 1) }
+let result = resume([PausedApp(name: "Partial", mb: 100, procs: Array(sample.prefix(2))),
+                     PausedApp(name: "Gone", mb: 100, procs: [sample[2]]),
+                     PausedApp(name: "Done", mb: 100, procs: [sample[3]])]) {
+    $0.pid == 11 ? .retry : ($0.pid == 12 ? .gone : .resumed)
+}
+precondition(result.resumed == ["Done"] && result.pending.count == 1)
+precondition(result.pending[0].procs.map(\.pid) == [11])
 exit(checkPause() ? 0 : 1)
 SWIFT
 } | swift -swift-version 5 -
