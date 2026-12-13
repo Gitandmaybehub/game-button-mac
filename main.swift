@@ -7,7 +7,7 @@
 // Settings: ~/Library/Application Support/Game Button/settings.txt, read on every click.
 // --background starts it without toggling, which is handy for a login item or launch agent.
 // See what would be paused, without pausing: "Game Button.app/Contents/MacOS/GameButton" --list
-// Rebuild: swiftc -O -swift-version 5 main.swift -o ../MacOS/GameButton && codesign -f -s - "../../../Game Button.app"
+// Rebuild: ./build.sh
 import AppKit
 import Darwin
 
