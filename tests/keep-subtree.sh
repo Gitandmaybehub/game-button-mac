@@ -9,6 +9,9 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 precondition(isAppleApp("com.apple.dt.Xcode"))
 precondition(!isAppleApp("com.applepie.Editor") && !isAppleApp(nil))
 let kids: [pid_t: [pid_t]] = [10: [11, 12], 11: [13], 12: [14]]
+let gamePaths: [pid_t: String] = [12: "/Games/SteamApps/common/Example/player"]
+let nonGames = pauseTree(root: 10, kids: kids) { isGame(nil, path: gamePaths[$0] ?? "") }
+precondition(nonGames == [10, 11, 13])
 let selected = pauseTree(root: 10, kids: kids) { $0 == 11 }
 precondition(selected == [10, 12, 14])
 precondition(pauseTree(root: 10, kids: kids) { $0 == 10 }.isEmpty)

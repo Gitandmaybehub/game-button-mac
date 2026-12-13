@@ -136,8 +136,9 @@ func isAppleApp(_ bundleID: String?) -> Bool {
     bundleID?.lowercased().hasPrefix("com.apple.") == true
 }
 
-func isGame(_ app: NSRunningApplication) -> Bool {
-    guard let url = app.bundleURL else { return false }
+func isGame(_ app: NSRunningApplication?, path: String) -> Bool {
+    if path.lowercased().contains("/steamapps/") { return true }
+    guard let url = app?.bundleURL else { return false }
     let category = Bundle(url: url)?.object(forInfoDictionaryKey: "LSApplicationCategoryType") as? String ?? ""
     return category.lowercased().contains("games") || url.path.lowercased().contains("/steamapps/")
 }
@@ -170,15 +171,17 @@ func heavyApps(_ s: Settings) -> [PausedApp] {
         let path = pathOf(p.pid), app = apps[p.pid]
         let fields = [app?.localizedName ?? "", app?.bundleIdentifier ?? "", path, labels[p.pid] ?? ""]
         if isAppleApp(app?.bundleIdentifier) && app?.activationPolicy != .prohibited { continue }
-        if find(s.keep, fields) != nil { continue }
+        if isGame(app, path: path) || find(s.keep, fields) != nil { continue }
         let listed = find(s.alsoPause, fields)
-        let thirdPartyApp = app.map { $0.activationPolicy != .prohibited && !isGame($0) } == true
+        let thirdPartyApp = app.map { $0.activationPolicy != .prohibited } == true
             && !path.hasPrefix("/System/") && !path.hasPrefix("/usr/") && !path.hasPrefix("/Library/Apple/")
         guard listed != nil || thirdPartyApp else { continue }
         let candidates = pauseTree(root: p.pid, kids: kids) { pid in
             guard pid != p.pid else { return false } // root was checked above
-            let child = apps[pid]
-            return pid == own || isAppleApp(child?.bundleIdentifier) || find(s.keep, [child?.localizedName ?? "", child?.bundleIdentifier ?? "", pathOf(pid), labels[pid] ?? ""]) != nil
+            let child = apps[pid], childPath = pathOf(pid)
+            return pid == own || isAppleApp(child?.bundleIdentifier)
+                || isGame(child, path: childPath)
+                || find(s.keep, [child?.localizedName ?? "", child?.bundleIdentifier ?? "", childPath, labels[pid] ?? ""]) != nil
         }
         var procs: [PausedProc] = [], mb = 0.0
         for pid in candidates {
