@@ -34,6 +34,14 @@ let result = resume([PausedApp(name: "Partial", mb: 100, procs: Array(sample.pre
 }
 precondition(result.resumed == ["Done"] && result.pending.count == 1)
 precondition(result.pending[0].procs.map(\.pid) == [11])
+let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+let file = folder.appendingPathComponent("paused.json")
+precondition(saveState(result.pending, to: file))
+let saved = try JSONDecoder().decode([PausedApp].self, from: Data(contentsOf: file))
+precondition(saved.first?.procs.first?.pid == 11)
+precondition(!saveState(result.pending, to: file.appendingPathComponent("invalid")))
+precondition(saveState([], to: file) && !FileManager.default.fileExists(atPath: file.path))
+try FileManager.default.removeItem(at: folder)
 exit(checkPause() ? 0 : 1)
 SWIFT
 } | swift -swift-version 5 -

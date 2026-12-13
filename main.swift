@@ -241,10 +241,20 @@ func resume(_ apps: [PausedApp], attempt: (PausedProc) -> ResumeStatus = resumeI
     return (pending.reversed(), resumed)
 }
 
-func saveState(_ apps: [PausedApp]) {
-    try? FileManager.default.createDirectory(at: supportDir, withIntermediateDirectories: true)
-    if apps.isEmpty { try? FileManager.default.removeItem(at: stateURL) }
-    else if let data = try? JSONEncoder().encode(apps) { try? data.write(to: stateURL, options: .atomic) }
+@discardableResult
+func saveState(_ apps: [PausedApp], to url: URL = stateURL) -> Bool {
+    do {
+        if apps.isEmpty {
+            if unlink(url.path) != 0 && errno != ENOENT { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+        } else {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try JSONEncoder().encode(apps).write(to: url, options: .atomic)
+        }
+        return true
+    } catch {
+        log("Could not save pause state: \(error.localizedDescription)")
+        return false
+    }
 }
 
 // After a crash or restart of this app: the apps it left frozen, so the next click resumes them.
@@ -308,7 +318,10 @@ class Delegate: NSObject, NSApplicationDelegate {
     @objc func toggle() {
         if paused.isEmpty {
             paused = pauseHeavyApps()
-            saveState(paused)
+            if !saveState(paused) {
+                turnOff()
+                return
+            }
             log("ON: " + paused.map { "\($0.name) \(size($0.mb)) (\($0.procs.count))" }.joined(separator: ", "))
             if paused.isEmpty { hud("Nothing to pause", "No heavy apps are open") }
             else { hud("Game Mode ON", "Paused \(paused.count) apps · \(size(paused.reduce(0) { $0 + $1.mb }))") }
