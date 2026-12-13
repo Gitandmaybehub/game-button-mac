@@ -3,7 +3,9 @@
 set -eu -o pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 {
-  sed '/^\/\/ MARK: App$/,$d' "$root/main.swift"
+  awk '$0 == "// MARK: App" { print source; found=1; exit }
+       { source = source $0 "\n" }
+       END { if (!found) exit 1 }' "$root/main.swift"
   cat <<'SWIFT'
 func checkPause() -> Bool {
     let child = Process()

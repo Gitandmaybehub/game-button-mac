@@ -2,7 +2,9 @@
 set -eu -o pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 {
-  sed '/^\/\/ MARK: App$/,$d' "$root/main.swift"
+  awk '$0 == "// MARK: App" { print source; found=1; exit }
+       { source = source $0 "\n" }
+       END { if (!found) exit 1 }' "$root/main.swift"
   cat <<'SWIFT'
 let kids: [pid_t: [pid_t]] = [10: [11, 12], 11: [13], 12: [14]]
 let selected = pauseTree(root: 10, kids: kids) { $0 == 11 }
