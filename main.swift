@@ -7,7 +7,7 @@
 // Settings: ~/Library/Application Support/Game Button/settings.txt, read on every click.
 // --background starts it without toggling, which is handy for a login item or launch agent.
 // See what would be paused, without pausing: "Game Button.app/Contents/MacOS/GameButton" --list
-// Rebuild: swiftc -O -swift-version 5 main.swift -o ../MacOS/GameButton && codesign -f -s - "../../../Game Button.app"
+// Rebuild: ./build.sh
 import AppKit
 import Darwin
 
@@ -84,16 +84,20 @@ struct Proc { let pid: pid_t; let ppid: pid_t; let uid: uid_t; let stopped: Bool
 struct PausedProc: Codable { let pid: Int32; let start: UInt64 }
 struct PausedApp: Codable { let name: String; let mb: Int; let procs: [PausedProc] }
 
+func processInfo(_ pid: pid_t) -> Proc? {
+    var b = proc_bsdinfo()
+    let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+    guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &b, size) == size else { return nil }
+    return Proc(pid: pid, ppid: pid_t(b.pbi_ppid), uid: b.pbi_uid, stopped: b.pbi_status == UInt32(SSTOP),
+                      start: b.pbi_start_tvsec &* 1_000_000 &+ b.pbi_start_tvusec)
+}
+
 func processTable() -> [pid_t: Proc] {
     var pids = [pid_t](repeating: 0, count: Int(proc_listallpids(nil, 0)) + 200)
     let n = Int(proc_listallpids(&pids, Int32(pids.count * MemoryLayout<pid_t>.size)))
     var table: [pid_t: Proc] = [:]
     for pid in pids.prefix(max(n, 0)) where pid > 0 {
-        var b = proc_bsdinfo()
-        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
-        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &b, size) == size else { continue }
-        table[pid] = Proc(pid: pid, ppid: pid_t(b.pbi_ppid), uid: b.pbi_uid, stopped: b.pbi_status == UInt32(SSTOP),
-                          start: b.pbi_start_tvsec &* 1_000_000 &+ b.pbi_start_tvusec)
+        table[pid] = processInfo(pid)
     }
     return table
 }
@@ -128,10 +132,26 @@ func launchdLabels() -> [pid_t: String] {
     return map
 }
 
-func isGame(_ app: NSRunningApplication) -> Bool {
-    guard let url = app.bundleURL else { return false }
+func isAppleApp(_ bundleID: String?) -> Bool {
+    bundleID?.lowercased().hasPrefix("com.apple.") == true
+}
+
+func isGame(_ app: NSRunningApplication?, path: String) -> Bool {
+    if path.lowercased().contains("/steamapps/") { return true }
+    guard let url = app?.bundleURL else { return false }
     let category = Bundle(url: url)?.object(forInfoDictionaryKey: "LSApplicationCategoryType") as? String ?? ""
     return category.lowercased().contains("games") || url.path.lowercased().contains("/steamapps/")
+}
+
+// A kept helper and its descendants must not be included with their parent app.
+func pauseTree(root: pid_t, kids: [pid_t: [pid_t]], keep: (pid_t) -> Bool) -> [pid_t] {
+    var stack = [root], result: [pid_t] = []
+    while let pid = stack.popLast() {
+        guard !keep(pid) else { continue }
+        result.append(pid)
+        stack += kids[pid] ?? []
+    }
+    return result
 }
 
 // What Game Mode would pause right now, biggest first. Nothing is paused here.
@@ -150,14 +170,21 @@ func heavyApps(_ s: Settings) -> [PausedApp] {
     for p in table.values where p.ppid == 1 && p.uid == me && p.pid != own && !p.stopped {
         let path = pathOf(p.pid), app = apps[p.pid]
         let fields = [app?.localizedName ?? "", app?.bundleIdentifier ?? "", path, labels[p.pid] ?? ""]
-        if find(s.keep, fields) != nil { continue }
+        if isAppleApp(app?.bundleIdentifier) && app?.activationPolicy != .prohibited { continue }
+        if isGame(app, path: path) || find(s.keep, fields) != nil { continue }
         let listed = find(s.alsoPause, fields)
-        let thirdPartyApp = app.map { $0.activationPolicy != .prohibited && !isGame($0) } == true
+        let thirdPartyApp = app.map { $0.activationPolicy != .prohibited } == true
             && !path.hasPrefix("/System/") && !path.hasPrefix("/usr/") && !path.hasPrefix("/Library/Apple/")
         guard listed != nil || thirdPartyApp else { continue }
-        var procs: [PausedProc] = [], mb = 0.0, stack = [p.pid]
-        while let pid = stack.popLast() {   // the app first, so it cannot start new helpers, then its helpers
-            stack += kids[pid] ?? []
+        let candidates = pauseTree(root: p.pid, kids: kids) { pid in
+            guard pid != p.pid else { return false } // root was checked above
+            let child = apps[pid], childPath = pathOf(pid)
+            return pid == own || isAppleApp(child?.bundleIdentifier)
+                || isGame(child, path: childPath)
+                || find(s.keep, [child?.localizedName ?? "", child?.bundleIdentifier ?? "", childPath, labels[pid] ?? ""]) != nil
+        }
+        var procs: [PausedProc] = [], mb = 0.0
+        for pid in candidates {
             guard let q = table[pid], q.uid == me, q.pid != own, !q.stopped else { continue }
             procs.append(PausedProc(pid: pid, start: q.start))
             mb += footprintMB(pid)
@@ -169,22 +196,65 @@ func heavyApps(_ s: Settings) -> [PausedApp] {
     return out.sorted { $0.mb > $1.mb }
 }
 
+// The scan can take long enough for a PID to be reused or independently stopped.
+func pauseIfCurrent(_ target: PausedProc) -> Bool {
+    guard let current = processInfo(target.pid), current.start == target.start,
+          current.uid == getuid(), !current.stopped else { return false }
+    return kill(target.pid, SIGSTOP) == 0
+}
+
 func pauseHeavyApps() -> [PausedApp] {
     heavyApps(loadSettings()).compactMap { app in
-        let stopped = app.procs.filter { kill($0.pid, SIGSTOP) == 0 }
+        let stopped = app.procs.filter(pauseIfCurrent)
         return stopped.isEmpty ? nil : PausedApp(name: app.name, mb: app.mb, procs: stopped)
     }
 }
 
-func resume(_ apps: [PausedApp]) {
-    let table = processTable()   // only the same processes: a number the system gave to a new process is left alone
-    for app in apps.reversed() { for p in app.procs.reversed() where table[p.pid]?.start == p.start { kill(p.pid, SIGCONT) } }
+enum ResumeStatus { case resumed, gone, retry }
+
+func resumeIfCurrent(_ p: PausedProc) -> ResumeStatus {
+    guard p.pid > 1 else { return .gone }
+    guard let current = processInfo(p.pid) else {
+        return kill(p.pid, 0) != 0 && errno == ESRCH ? .gone : .retry
+    }
+    guard current.start == p.start else { return .gone }
+    if kill(p.pid, SIGCONT) == 0 { return .resumed }
+    return errno == ESRCH ? .gone : .retry
 }
 
-func saveState(_ apps: [PausedApp]) {
-    try? FileManager.default.createDirectory(at: supportDir, withIntermediateDirectories: true)
-    if apps.isEmpty { try? FileManager.default.removeItem(at: stateURL) }
-    else if let data = try? JSONEncoder().encode(apps) { try? data.write(to: stateURL, options: .atomic) }
+func resume(_ apps: [PausedApp], attempt: (PausedProc) -> ResumeStatus = resumeIfCurrent)
+    -> (pending: [PausedApp], resumed: [String]) {
+    var pending: [PausedApp] = [], resumed: [String] = []
+    for app in apps.reversed() {
+        var retry: [PausedProc] = [], woke = false
+        for p in app.procs.reversed() {
+            switch attempt(p) {
+            case .resumed: woke = true
+            case .gone: continue
+            case .retry: retry.append(p)
+            }
+        }
+        if !retry.isEmpty {
+            pending.append(PausedApp(name: app.name, mb: app.mb, procs: retry.reversed()))
+        } else if woke { resumed.append(app.name) }
+    }
+    return (pending.reversed(), resumed)
+}
+
+@discardableResult
+func saveState(_ apps: [PausedApp], to url: URL = stateURL) -> Bool {
+    do {
+        if apps.isEmpty {
+            if unlink(url.path) != 0 && errno != ENOENT { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+        } else {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try JSONEncoder().encode(apps).write(to: url, options: .atomic)
+        }
+        return true
+    } catch {
+        log("Could not save pause state: \(error.localizedDescription)")
+        return false
+    }
 }
 
 // After a crash or restart of this app: the apps it left frozen, so the next click resumes them.
@@ -248,25 +318,33 @@ class Delegate: NSObject, NSApplicationDelegate {
     @objc func toggle() {
         if paused.isEmpty {
             paused = pauseHeavyApps()
-            saveState(paused)
+            if !saveState(paused) {
+                turnOff()
+                return
+            }
             log("ON: " + paused.map { "\($0.name) \(size($0.mb)) (\($0.procs.count))" }.joined(separator: ", "))
             if paused.isEmpty { hud("Nothing to pause", "No heavy apps are open") }
             else { hud("Game Mode ON", "Paused \(paused.count) apps · \(size(paused.reduce(0) { $0 + $1.mb }))") }
         } else {
-            let n = paused.count
-            turnOff()
-            hud("Game Mode OFF", "\(n) apps running again")
+            let n = resumePaused()
+            if paused.isEmpty { hud("Game Mode OFF", "\(n) apps running again") }
         }
         refreshIcon()
     }
 
     @objc func turnOff() {
         guard !paused.isEmpty else { return }
-        resume(paused)
-        log("OFF: resumed " + paused.map(\.name).joined(separator: ", "))
-        paused = []
-        saveState([])
+        _ = resumePaused()
         refreshIcon()
+    }
+
+    func resumePaused() -> Int {
+        let result = resume(paused)
+        paused = result.pending
+        saveState(paused)
+        log("Resumed: " + result.resumed.joined(separator: ", "))
+        if !paused.isEmpty { log("Retry needed: " + paused.map(\.name).joined(separator: ", ")) }
+        return result.resumed.count
     }
 
     func refreshIcon() {
