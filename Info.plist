@@ -5,7 +5,7 @@
 	<key>CFBundleDisplayName</key><string>Game Button</string>
 	<key>CFBundleExecutable</key><string>GameButton</string>
 	<key>CFBundleIconFile</key><string>AppIcon</string>
-	<key>CFBundleIdentifier</key><string>com.christian.game-button</string>
+	<key>CFBundleIdentifier</key><string>io.github.gitandmaybehub.game-button</string>
 	<key>CFBundleName</key><string>Game Button</string>
 	<key>CFBundlePackageType</key><string>APPL</string>
 	<key>CFBundleShortVersionString</key><string>1.0</string>
