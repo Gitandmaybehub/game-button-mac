@@ -15,7 +15,7 @@ let supportDir = FileManager.default.homeDirectoryForCurrentUser.appendingPathCo
 let settingsURL = supportDir.appendingPathComponent("settings.txt")
 let stateURL = supportDir.appendingPathComponent("paused.json")
 let minMB = 100.0
-let toggleNote = Notification.Name("com.christian.game-button.toggle")
+let toggleNote = Notification.Name("io.github.gitandmaybehub.game-button.toggle")
 
 let defaultSettings = """
 # Game Button settings. One name per line. Anything after # is a note.
@@ -441,7 +441,7 @@ if CommandLine.arguments.contains("--list") {
 }
 
 // Only one copy: a second launch just asks the running copy to toggle.
-let bundleID = Bundle.main.bundleIdentifier ?? "com.christian.game-button"
+let bundleID = Bundle.main.bundleIdentifier ?? "io.github.gitandmaybehub.game-button"
 if NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).contains(where: { $0.processIdentifier != getpid() }) {
     if !CommandLine.arguments.contains("--background") {
         DistributedNotificationCenter.default().postNotificationName(toggleNote, object: nil, userInfo: nil, deliverImmediately: true)
